@@ -5,7 +5,7 @@ PREFIX = /usr/local
 LIBDIR = ${PREFIX}/lib
 INCLUDEDIR = ${PREFIX}/include
 PKGCONFIGDIR = ${LIBDIR}/pkgconfig
-XCFLAGS = ${CPPFLAGS} ${CFLAGS} -std=c99 -fPIC -D_XOPEN_SOURCE=700 \
+XCFLAGS = ${CPPFLAGS} ${CFLAGS} -std=c99 -fPIC -pthread -D_XOPEN_SOURCE=700 \
 		  -Wall -Wextra -Wpedantic -Wmissing-prototypes -Wstrict-prototypes \
 		  -Wno-unused-parameter
 XLDFLAGS = ${LDFLAGS} -shared -Wl,-soname,libudev.so.1
@@ -43,7 +43,7 @@ libudev.pc: libudev.pc.in
 		-e 's|@exec_prefix@|${PREFIX}|g' \
 		-e "s|@libdir@|$$libdir|g" \
 		-e "s|@includedir@|$$includedir|g" \
-		-e 's|@VERSION@|251|g' \
+		-e 's|@VERSION@|243|g' \
 		libudev.pc.in > libudev.pc
 
 install-headers: udev.h

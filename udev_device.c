@@ -228,11 +228,6 @@ struct udev_list_entry *udev_device_get_properties_list_entry(struct udev_device
     return NULL;
 }
 
-/* XXX NOT IMPLEMENTED */ struct udev_list_entry *udev_device_get_current_tags_list_entry(struct udev_device *udev_device)
-{
-    return NULL;
-}
-
 struct udev_list_entry *udev_device_get_sysattr_list_entry(struct udev_device *udev_device)
 {
     return udev_device ? udev_list_entry_get_next(&udev_device->sysattrs) : NULL;
@@ -267,14 +262,13 @@ const char *udev_device_get_sysattr_value(struct udev_device *udev_device, const
 
     snprintf(path, sizeof(path), "%s/%s", udev_device_get_syspath(udev_device), sysattr);
 
-    file = fopen(path, "r");
-
-    if (!file) {
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
         return NULL;
     }
 
-    if (fstat(fileno(file), &st) != 0 || !S_ISREG(st.st_mode)) {
-        fclose(file);
+    file = fopen(path, "r");
+
+    if (!file) {
         return NULL;
     }
 
@@ -310,14 +304,13 @@ int udev_device_set_sysattr_value(struct udev_device *udev_device, const char *s
 
     snprintf(path, sizeof(path), "%s/%s", udev_device_get_syspath(udev_device), sysattr);
 
-    file = fopen(path, "w");
-
-    if (!file) {
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
         return -1;
     }
 
-    if (fstat(fileno(file), &st) != 0 || !S_ISREG(st.st_mode)) {
-        fclose(file);
+    file = fopen(path, "w");
+
+    if (!file) {
         return -1;
     }
 
@@ -349,17 +342,17 @@ static char *read_symlink(const char *syspath, const char *name)
     return strdup(strrchr(link, '/') + 1);
 }
 
-static int set_properties_from_uevent(struct udev_device *udev_device, const char *syspath)
+static void set_properties_from_uevent(struct udev_device *udev_device)
 {
-    char line[LINE_MAX], path[PATH_MAX + sizeof("/uevent")], devnode[PATH_MAX];
+    char line[LINE_MAX], path[PATH_MAX], devnode[PATH_MAX];
     FILE *file;
     char *pos;
 
-    snprintf(path, sizeof(path), "%s/uevent", syspath);
+    snprintf(path, sizeof(path), "%s/uevent", udev_device_get_syspath(udev_device));
     file = fopen(path, "r");
 
     if (!file) {
-        return -1;
+        return;
     }
 
     while (fgets(line, sizeof(line), file)) {
@@ -371,12 +364,11 @@ static int set_properties_from_uevent(struct udev_device *udev_device, const cha
         }
         else if ((pos = strchr(line, '='))) {
             *pos = '\0';
-            udev_list_entry_add(&udev_device->properties, line, pos + 1, 0);
+            udev_list_entry_add(&udev_device->properties, line, pos + 1, 1);
         }
     }
 
     fclose(file);
-    return 0;
 }
 
 static void make_bit(unsigned long *arr, int cnt, const char *str)
@@ -458,7 +450,13 @@ static void set_properties_from_evdev(struct udev_device *udev_device)
         udev_list_entry_add(&udev_device->properties, "ID_INPUT_SWITCH", "1", 0);
     }
 
-    if (test_bit(ev_bits, EV_ABS)) {
+    if (test_bit(ev_bits, EV_REL)) {
+        if (test_bit(rel_bits, REL_Y) && test_bit(rel_bits, REL_X) &&
+            test_bit(key_bits, BTN_MOUSE)) {
+            udev_list_entry_add(&udev_device->properties, "ID_INPUT_MOUSE", "1", 0);
+        }
+    }
+    else if (test_bit(ev_bits, EV_ABS)) {
         if (test_bit(key_bits, BTN_SELECT) || test_bit(key_bits, BTN_TR) ||
             test_bit(key_bits, BTN_START) || test_bit(key_bits, BTN_TL)) {
             if (test_bit(key_bits, BTN_TOUCH)) {
@@ -486,12 +484,6 @@ static void set_properties_from_evdev(struct udev_device *udev_device)
             else if (test_bit(key_bits, BTN_MOUSE)) {
                 udev_list_entry_add(&udev_device->properties, "ID_INPUT_MOUSE", "1", 0);
             }
-        }
-    }
-    else if (test_bit(ev_bits, EV_REL)) {
-        if (test_bit(rel_bits, REL_Y) && test_bit(rel_bits, REL_X) &&
-            test_bit(key_bits, BTN_MOUSE)) {
-            udev_list_entry_add(&udev_device->properties, "ID_INPUT_MOUSE", "1", 0);
         }
     }
 
@@ -551,13 +543,21 @@ struct udev_device *udev_device_new_from_syspath(struct udev *udev, const char *
         return NULL;
     }
 
+    subsystem = read_symlink(syspath, "subsystem");
+
+    if (!subsystem) {
+        return NULL;
+    }
+
     if (!realpath(syspath, path)) {
+        free(subsystem);
         return NULL;
     }
 
     udev_device = calloc(1, sizeof(*udev_device));
 
     if (!udev_device) {
+        free(subsystem);
         return NULL;
     }
 
@@ -568,17 +568,11 @@ struct udev_device *udev_device_new_from_syspath(struct udev *udev, const char *
     udev_list_entry_init(&udev_device->properties);
     udev_list_entry_init(&udev_device->sysattrs);
 
-    if (set_properties_from_uevent(udev_device, path) == -1) {
-        free(udev_device);
-        return NULL;
-    }
-
     udev_list_entry_add(&udev_device->properties, "SYSPATH", path, 0);
     udev_list_entry_add(&udev_device->properties, "DEVPATH", path + 4, 0);
 
     sysname = strrchr(path, '/') + 1;
     driver = read_symlink(path, "driver");
-    subsystem = read_symlink(path, "subsystem");
 
     udev_list_entry_add(&udev_device->properties, "SUBSYSTEM", subsystem, 0);
     udev_list_entry_add(&udev_device->properties, "SYSNAME", sysname, 0);
@@ -591,6 +585,7 @@ struct udev_device *udev_device_new_from_syspath(struct udev *udev, const char *
         }
     }
 
+    set_properties_from_uevent(udev_device);
     set_properties_from_evdev(udev_device);
     set_properties_from_props(udev_device);
 
